@@ -1,0 +1,6 @@
+id=op3_tether_offload_off
+name=OP3 LOS 22.2 hotspot fix (tether HW offload off)
+version=v1
+versionCode=1
+author=local
+description=Sets Settings.Global tether_offload_disabled=1 so the Tethering module never asks for the HIDL tetheroffload HAL. That HAL is declared as control@1.0 in the vendor manifest while ipacm only provides control@1.1, so the lookup blocks the Tethering thread forever (hotspot/USB tethering hang, Settings freezes).
