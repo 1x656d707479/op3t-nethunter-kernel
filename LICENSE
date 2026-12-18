@@ -1,0 +1,25 @@
+This project packages Linux kernel changes and supporting scripts/docs.
+
+Kernel sources and all patches in patches/ are licensed under the
+GNU General Public License, version 2 (GPL-2.0-only), the license of the
+Linux kernel they modify. See https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
+for the full text.
+
+The NetHunter kernel patches (0002-0013) derive from Kali Linux's public
+build-scripts (kali-nethunter-kernel-builder / kali-nethunter-kernels),
+which are GPL-2.0. The out-of-tree rtl8812au / rtl88xxau driver added by
+patch 0008 carries its own GPL-2.0 license and copyright (Realtek / aircrack-ng
+community fork).
+
+The shell/python scripts in scripts/ and magisk/service.d/, the AnyKernel3
+mod script in anykernel3/, and the documentation in docs/ are offered under
+GPL-2.0-only to match the kernel.
+
+AnyKernel3 is Copyright (c) osm0sis and used under its own license; it is not
+redistributed here (you fetch it at package time).
+
+No firmware blobs, ROM images, boot images, or other proprietary binaries are
+included in this repository.
+
+This project is not affiliated with or endorsed by OnePlus, the LineageOS
+project, Offensive Security, or Kali Linux.

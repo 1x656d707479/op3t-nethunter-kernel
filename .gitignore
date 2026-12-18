@@ -1,0 +1,25 @@
+# Build outputs and artifacts (never commit blobs/images/firmware)
+out/
+*.img
+*.gz-dtb
+Image
+Image.gz
+*.ko
+*.o
+modules*/
+*.tar.gz
+*.tar.xz
+# packaging staging
+pkg/
+pkg-*/
+ak3/
+# a fetched upstream AnyKernel3 working copy at package time (the repo's own
+# tracked recipe lives in anykernel3/ - do not ignore that)
+/AnyKernel3-upstream/
+# local toolchain / kernel checkout
+kernel/
+clang-*/
+# editor / OS cruft
+*.swp
+*~
+.DS_Store
