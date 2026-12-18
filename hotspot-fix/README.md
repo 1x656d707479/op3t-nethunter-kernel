@@ -1,5 +1,8 @@
 # OP3/3T LineageOS 22.2 — Wi-Fi hotspot / USB-tethering fix (Magisk module)
 
+> **Read this first.** This was written and done through Claude (an AI assistant); I do not plan to actively maintain it and made it mainly for myself. Use at your own risk, no support, no guarantees.
+
+
 This branch (`hotspot-fix`) carries a small Magisk module that fixes the
 LineageOS 22.2 hotspot/tethering hang on the OnePlus 3/3T. The hang is a
 **ROM-side** HAL version mismatch, not a kernel bug — see `docs/hotspot.md` on
