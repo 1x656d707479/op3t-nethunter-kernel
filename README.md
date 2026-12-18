@@ -1,5 +1,10 @@
 # Kali NetHunter kernel for OnePlus 3 / 3T — LineageOS 22.2 (Android 15)
 
+> **Read this first.** I did not have the strength or the patience to do all of this by hand, so this whole project was written and done through Claude (an AI assistant).
+> I do **not** plan to actively maintain it. I made it first of all for myself, and I'm sharing it in case it helps someone.
+> Use everything here **at your own risk**: it can brick your phone and erase your data. No support, no guarantees.
+
+
 A Kali NetHunter kernel for the **OnePlus 3 / 3T** (`oneplus3` / `oneplus3t`,
 msm8996) running **LineageOS 22.2 (Android 15)**, kernel **4.4.302‑perf+**.
 There is no official NetHunter kernel for this device on 4.4 / Android 15 — the
@@ -146,10 +151,13 @@ chip is Android‑HAL‑only — use an external USB reader, `docs/nfc.md`); the
 needs the separate fix on the **`hotspot-fix`** branch (`docs/hotspot.md`).
 
 ## Status / honesty note
-Everything here is **built and size‑checked**, and the boot images are verified
-to differ from their source only in the kernel. **None of it has been tested on
-the phone yet.** Follow the test checklist in the `BUILD-NOTES.md` shipped
-alongside the release boot images (and always `fastboot boot` first).
+Everything here is **built and size-checked**, and the boot images are verified to differ from their source only in the kernel.
+Verified on a real OnePlus 3T with the earlier "nh2" build (patches 0001-0015): the kernel boots, Magisk and the Kali chroot work,
+the USB-HID gadget (`/dev/hidg0`) can be created, `/dev/vhci` exists and `bluebinder` brings up `hci0` and scans devices (with Android Bluetooth off),
+and the added Wi-Fi/USB modules (e.g. `88XXau`) load.
+**NOT tested on the phone:** patch 0016 (new USB serial / CDC-EEM modules), the `service.d` helper scripts as shipped here,
+Wi-Fi injection with a real USB adapter, and the hotspot fix beyond the basic SAP start. Follow the test checklist in the `BUILD-NOTES.md`
+shipped alongside the release boot images (and always `fastboot boot` first).
 
 ## Licensing & credits
 The kernel and all patches are **GPL‑2.0** (Linux kernel). NetHunter patches
