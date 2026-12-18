@@ -1,0 +1,25 @@
+From 1b0a4486e3a2e861170da6612a022541fbfc77b0 Mon Sep 17 00:00:00 2001
+From: op3t-builder <builder@localhost>
+Date: Fri, 18 Dec 2026 21:56:38 +0400
+Subject: [PATCH 11/16] nethunter: fix-hci-uart
+
+From kali-nethunter-kernel-builder@e49544f patches/4.04/fix-hci-uart.patch
+---
+ drivers/bluetooth/hci_uart.h | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/bluetooth/hci_uart.h b/drivers/bluetooth/hci_uart.h
+index c08b27c3..67533c63 100644
+--- a/drivers/bluetooth/hci_uart.h
++++ b/drivers/bluetooth/hci_uart.h
+@@ -87,6 +87,7 @@ struct hci_uart {
+ 
+ 	struct sk_buff		*tx_skb;
+ 	unsigned long		tx_state;
++        spinlock_t              rx_lock;
+ 
+ 	unsigned int init_speed;
+ 	unsigned int oper_speed;
+-- 
+2.43.0
+

@@ -1,0 +1,262 @@
+From 85a537358b8ca290b442963370e6075b151f0e3d Mon Sep 17 00:00:00 2001
+From: op3t-builder <builder@localhost>
+Date: Sat, 19 Dec 2026 02:00:23 +0400
+Subject: [PATCH 14/16] input: s1302 touch keys: retry a failed probe, keep the
+ I2C error, fix unbind
+
+The S1302 key chip (i2c-8 0x20) is probed once from a work item 300 ms
+after the driver binds. If the chip does not answer, the driver used to
+give up for the whole uptime and left a dangling clientdata pointer
+behind (unbind -> use-after-free in synaptics_ts_remove).
+
+- retry the deferred probe 5 s, 15 s and 45 s later (only when the chip
+  did not answer, -ENXIO); supplies and the reset GPIO are taken once
+- assert the LDO enable shared with the fingerprint sensor (GPIO14,
+  new DT property oem,en3v-shared-gpio) before talking to the chip; the
+  GPIO is released again so fpc1020 can still own it
+- log the real i2c_transfer() error code and the state of the reset,
+  irq and LDO-enable lines and of the supplies when the chip is missing
+- clear clientdata on failure, make remove() handle it
+- tc_hw_pwron(): initialise rc
+
+No change at all when the chip answers on the first try.
+---
+ arch/arm/boot/dts/qcom/15801/msm8996-mtp.dtsi |   2 +
+ .../touchscreen/synaptics_driver_s1302.c      | 119 ++++++++++++++++--
+ 2 files changed, 108 insertions(+), 13 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/15801/msm8996-mtp.dtsi b/arch/arm/boot/dts/qcom/15801/msm8996-mtp.dtsi
+index 967c4ecb..d77b6d43 100644
+--- a/arch/arm/boot/dts/qcom/15801/msm8996-mtp.dtsi
++++ b/arch/arm/boot/dts/qcom/15801/msm8996-mtp.dtsi
+@@ -1018,6 +1018,8 @@
+ 		synaptics,irq-gpio = <&tlmm 132 0x2008>;
+ 		synaptics,reset-gpio = <&tlmm 76 0x00>;
+ 		//synaptics,en3v_gpio = <&tlmm 14 0x00>;//changhua mv to sbl cause fingerprint use the same LDO
++		/* op3t: shared LDO enable, only asserted (not held) by the driver */
++		oem,en3v-shared-gpio = <&tlmm 14 0x00>;
+ 		vdd_2v8-supply = <&pm8994_l13>;
+ 		vcc_i2c_1v8-supply = <&pm8994_s4>;
+ 		oem,cover_reject;//when esd test cover the phone on the panel don't report keys;
+diff --git a/drivers/input/touchscreen/synaptics_driver_s1302.c b/drivers/input/touchscreen/synaptics_driver_s1302.c
+index e9f1a314..212e1051 100644
+--- a/drivers/input/touchscreen/synaptics_driver_s1302.c
++++ b/drivers/input/touchscreen/synaptics_driver_s1302.c
+@@ -210,6 +210,20 @@ struct synaptics_optimize_data{
+ 	const struct i2c_device_id *dev_id;
+ };
+ static struct synaptics_optimize_data optimize_data;
++/*
++ * op3t: the deferred probe below runs once ~300 ms after the driver binds.
++ * If the S1302 does not answer on I2C at that point, retry a few times
++ * later in boot (after the fingerprint driver has driven the shared LDO
++ * enable, GPIO14), instead of giving up for the whole uptime.
++ */
++static const unsigned int s1302_retry_ms[] = { 5000, 15000, 45000 };
++static unsigned int s1302_retry_idx;
++/* op3t: state that survives a failed probe attempt (see synaptics_parse_dts) */
++static struct regulator *s1302_vdd_2v8;
++static struct regulator *s1302_vcc_i2c_1v8;
++static bool s1302_reset_requested;
++static bool s1302_powered;
++static int s1302_en3v_shared_gpio = -ENOENT;
+ static void synaptics_ts_probe_func(struct work_struct *w)
+ {
+ 	struct i2c_client *client_optimize = optimize_data.client;
+@@ -217,6 +231,18 @@ static void synaptics_ts_probe_func(struct work_struct *w)
+ 	TPD_ERR("boot_time: after optimize call [synaptics_ts_probe] on cpu %d\n",smp_processor_id());
+ 	probe_ret = synaptics_ts_probe(client_optimize,dev_id);
+ 	TPD_ERR("boot_time: synaptics_ts_probe return %d\n", probe_ret);
++	if (probe_ret == -ENXIO &&
++	    s1302_retry_idx < ARRAY_SIZE(s1302_retry_ms)) {
++		unsigned int ms = s1302_retry_ms[s1302_retry_idx++];
++
++		TPD_ERR("chip not answering, retry %u/%zu in %u ms\n",
++			s1302_retry_idx, ARRAY_SIZE(s1302_retry_ms), ms);
++		queue_delayed_work(optimize_data.workqueue,
++				   &optimize_data.work, msecs_to_jiffies(ms));
++	} else if (probe_ret == -ENXIO) {
++		TPD_ERR("chip never answered at 0x%02x: no touch keys (check the key flex / S1302 hardware)\n",
++			client_optimize->addr);
++	}
+ }
+ 
+ static int oem_synaptics_ts_probe(struct i2c_client *client, const struct i2c_device_id *id)
+@@ -224,7 +250,11 @@ static int oem_synaptics_ts_probe(struct i2c_client *client, const struct i2c_de
+ 	int i;
+ 	optimize_data.client = client;
+ 	optimize_data.dev_id = id;
+-	optimize_data.workqueue = create_workqueue("tc_probe_optimize");
++	/* op3t: a manual unbind/bind starts over (fresh retries, no stale error) */
++	probe_ret = 0;
++	s1302_retry_idx = 0;
++	if (!optimize_data.workqueue)
++		optimize_data.workqueue = create_workqueue("tc_probe_optimize");
+ 	INIT_DELAYED_WORK(&(optimize_data.work), synaptics_ts_probe_func);
+ 	TPD_ERR("boot_time: before optimize [synaptics_ts_probe]  on cpu %d\n",smp_processor_id());
+ 	//spin_lock_irqsave(&oem_lock, flags);
+@@ -310,7 +340,7 @@ struct synaptics_ts_data {
+ 
+ static int tc_hw_pwron(struct synaptics_ts_data *ts)
+ {
+-	int rc;
++	int rc = 0;
+ 
+ 	//enable the 2v8 power
+ 	if (!IS_ERR(ts->vdd_2v8)) {
+@@ -612,11 +642,14 @@ static int synaptics_rmi4_i2c_write_block(struct i2c_client* client,
+ 		}
+ 	};
+ 
++	int xfer = 0;
++
+ 	buf[0] = addr & 0xff;
+ 	memcpy(&buf[1], &data[0], length);
+ 
+ 	for (retry = 0; retry < 2; retry++) {
+-		if (i2c_transfer(client->adapter, msg, 1) == 1) {
++		xfer = i2c_transfer(client->adapter, msg, 1);
++		if (xfer == 1) {
+ 			retval = length;
+ 			break;
+ 		}
+@@ -624,6 +657,10 @@ static int synaptics_rmi4_i2c_write_block(struct i2c_client* client,
+ 	}
+ 	if (retry == 2) {
+ 		//rst_flag_counter = 1;//rest tp
++		/* op3t: keep the real bus error (-ENOTCONN/-EIO = NACK, -ETIMEDOUT = bus stuck) */
++		dev_err_ratelimited(&client->dev,
++			"i2c write reg 0x%02x to addr 0x%02x failed: %d\n",
++			addr, client->addr, xfer);
+ 		retval = -EIO;
+ 	} else {
+ 		//rst_flag_counter = 0;
+@@ -1907,25 +1944,51 @@ static int synaptics_parse_dts(struct device *dev, struct synaptics_ts_data *ts)
+ 		TPD_DEBUG("ts->en3v_gpio not specified\n");
+ 	}
+ 
++	/*
++	 * op3t: GPIO14 enables the LDO that the touch-key chip shares with the
++	 * fingerprint sensor (the bootloader turns it on; fpc1020 owns the GPIO
++	 * later).  Make sure it is on before talking to the chip; request it only
++	 * briefly so that fpc1020 can still claim it.
++	 */
++	s1302_en3v_shared_gpio = of_get_named_gpio(np, "oem,en3v-shared-gpio", 0);
++	if (gpio_is_valid(s1302_en3v_shared_gpio)) {
++		if (!gpio_request(s1302_en3v_shared_gpio, "s1302_en3v_shared")) {
++			gpio_direction_output(s1302_en3v_shared_gpio, 1);
++			gpio_free(s1302_en3v_shared_gpio);
++			TPD_ERR("shared LDO enable gpio %d driven high\n",
++				s1302_en3v_shared_gpio);
++		} else {
++			TPD_ERR("shared LDO enable gpio %d owned by another driver, level %d\n",
++				s1302_en3v_shared_gpio,
++				gpio_get_value(s1302_en3v_shared_gpio));
++		}
++	}
++
+ 	/***********power regulator_get****************/
+-	
+-	ts->vdd_2v8 = regulator_get(&ts->client->dev, "vdd_2v8");
++	/* op3t: get the supplies once, probe retries reuse them */
++	if (IS_ERR_OR_NULL(s1302_vdd_2v8))
++		s1302_vdd_2v8 = regulator_get(&ts->client->dev, "vdd_2v8");
++	ts->vdd_2v8 = s1302_vdd_2v8;
+ 	if( IS_ERR(ts->vdd_2v8) ){
+ 		rc = PTR_ERR(ts->vdd_2v8);
+-		TPD_DEBUG("Regulator get failed vdd rc=%d\n", rc);
++		TPD_ERR("Regulator get failed vdd rc=%d\n", rc);
+ 	}
+ 
+-	ts->vcc_i2c_1v8 = regulator_get(&ts->client->dev, "vcc_i2c_1v8");
++	if (IS_ERR_OR_NULL(s1302_vcc_i2c_1v8))
++		s1302_vcc_i2c_1v8 = regulator_get(&ts->client->dev, "vcc_i2c_1v8");
++	ts->vcc_i2c_1v8 = s1302_vcc_i2c_1v8;
+ 	if( IS_ERR(ts->vcc_i2c_1v8) ){
+ 		rc = PTR_ERR(ts->vcc_i2c_1v8);
+-		TPD_DEBUG("Regulator get failed vcc_i2c rc=%d\n", rc);
++		TPD_ERR("Regulator get failed vcc_i2c rc=%d\n", rc);
+ 	}
+ 
+-	if( ts->reset_gpio > 0){
++	if( ts->reset_gpio > 0 && !s1302_reset_requested){
+ 		if( gpio_is_valid(ts->reset_gpio) ){
+ 			rc = gpio_request(ts->reset_gpio, "s1302_reset");
+ 			if(rc){
+ 				TPD_ERR("unable to request gpio [%d]\n", ts->reset_gpio);
++			} else {
++				s1302_reset_requested = true;
+ 			}
+ 		}
+ 	}
+@@ -2054,9 +2117,17 @@ static int synaptics_ts_probe(struct i2c_client *client, const struct i2c_device
+ 
+ 	synaptics_parse_dts(&client->dev, ts);
+     /***power_init*****/
+-	ret = tc_power(ts, 1);
+-	if( ret < 0 )
+-		TPD_ERR("regulator_enable is called\n");
++	if (!s1302_powered) {
++		ret = tc_power(ts, 1);
++		if( ret < 0 )
++			TPD_ERR("regulator_enable is called\n");
++		s1302_powered = true;
++	} else {
++		/* op3t: probe retry, the supplies are still on from the first try */
++		if (gpio_is_valid(ts->reset_gpio))
++			gpio_direction_output(ts->reset_gpio, 1);
++		msleep(20);
++	}
+ 
+ 	mutex_init(&ts->mutex);
+ 	ts->is_suspended = 0;
+@@ -2073,6 +2144,21 @@ static int synaptics_ts_probe(struct i2c_client *client, const struct i2c_device
+ 		ret = synaptics_read_product_id(ts,ts->manu_name);
+ 		if( ret < 0 ) {
+ 			TPD_ERR("synaptics is no exist!\n");
++			/* op3t: state of the lines, to tell power/reset/flex faults apart */
++			TPD_ERR("diag: i2c-%d addr 0x%02x, reset gpio%d=%d, irq gpio%d=%d, en3v gpio%d=%d, vdd_2v8 %s %d uV, vcc_i2c %s\n",
++				i2c_adapter_id(client->adapter), client->addr,
++				ts->reset_gpio,
++				gpio_is_valid(ts->reset_gpio) ? gpio_get_value(ts->reset_gpio) : -1,
++				ts->irq_gpio,
++				gpio_is_valid(ts->irq_gpio) ? gpio_get_value(ts->irq_gpio) : -1,
++				s1302_en3v_shared_gpio,
++				gpio_is_valid(s1302_en3v_shared_gpio) ? gpio_get_value(s1302_en3v_shared_gpio) : -1,
++				IS_ERR_OR_NULL(ts->vdd_2v8) ? "missing" :
++					(regulator_is_enabled(ts->vdd_2v8) ? "on" : "off"),
++				IS_ERR_OR_NULL(ts->vdd_2v8) ? 0 : regulator_get_voltage(ts->vdd_2v8),
++				IS_ERR_OR_NULL(ts->vcc_i2c_1v8) ? "missing" :
++					(regulator_is_enabled(ts->vcc_i2c_1v8) ? "on" : "off"));
++			ret = -ENXIO;
+ 			goto err_check_functionality_failed;
+ 		}
+ 	}
+@@ -2158,6 +2244,9 @@ static int synaptics_ts_probe(struct i2c_client *client, const struct i2c_device
+ 
+ err_check_functionality_failed:
+ err_alloc_data_failed:
++	/* op3t: the i2c device stays bound (deferred probe), do not leave a
++	 * dangling pointer behind for remove()/unbind */
++	i2c_set_clientdata(client, NULL);
+ 	kfree(ts);
+ 	ts = NULL;
+ 	tc_g = NULL;
+@@ -2167,9 +2256,13 @@ err_alloc_data_failed:
+ 
+ static int synaptics_ts_remove(struct i2c_client *client)
+ {
+-	struct synaptics_ts_data *ts = i2c_get_clientdata(client);
++	struct synaptics_ts_data *ts;
+ 
++	cancel_delayed_work_sync(&optimize_data.work);
++	ts = i2c_get_clientdata(client);
+ 	printk("touchkey,s1302 %s is called\n",__func__);
++	if (!ts)	/* the real probe never succeeded */
++		return 0;
+ #ifdef CONFIG_SYNAPTIC_RED
+ 	unregister_remote_device_s1302();
+ #endif
+-- 
+2.43.0
+

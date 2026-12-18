@@ -1,0 +1,207 @@
+From ad6ca743dd19996a4e197a5a16a5cb0ee8bd0918 Mon Sep 17 00:00:00 2001
+From: op3t-builder <builder@localhost>
+Date: Fri, 18 Dec 2026 21:55:10 +0400
+Subject: [PATCH 01/16] ext4/fscrypt: derive v1 per-file keys with the
+ single-block aes cipher
+
+The v1 KDF (AES-128-ECB of the master key with the nonce as key) used an
+"ecb(aes)" ablkcipher/skcipher. On arm64 with CRYPTO_AES_ARM64_CE_BLK
+this resolves to the ablk_helper based ecb-aes-ce, so every inode key
+setup allocated and freed three transforms (ecb-aes-ce,
+cryptd(__driver-ecb-aes-ce), __driver-ecb-aes-ce) through
+crypto_spawn_tfm(). The OnePlus 3T oopsed in exactly that chain
+(ext4_create -> ext4_inherit_context -> _ext4_get_encryption_info ->
+crypto_alloc_ablkcipher("ecb(aes)") -> ablk_init -> cryptd ->
+crypto_spawn_alg, fault at 0x210 because tfm->__crt_alg read as NULL)
+during a large tar extraction into FBE /data.
+
+ECB is just the block cipher applied per 16-byte block, so use
+crypto_alloc_cipher("aes") + crypto_cipher_encrypt_one(), as the v2 KDF
+in the same file already does. Output is bit-for-bit identical.
+---
+ fs/crypto/keyinfo.c  | 50 ++++++++++++-----------------
+ fs/ext4/crypto_key.c | 76 +++++++++++++++++---------------------------
+ 2 files changed, 50 insertions(+), 76 deletions(-)
+
+diff --git a/fs/crypto/keyinfo.c b/fs/crypto/keyinfo.c
+index 3cbe0eff..b2b41668 100644
+--- a/fs/crypto/keyinfo.c
++++ b/fs/crypto/keyinfo.c
+@@ -24,43 +24,35 @@ static struct crypto_shash *essiv_hash_tfm;
+  *
+  * The master key must be at least as long as the derived key.  If the master
+  * key is longer, then only the first 'derived_keysize' bytes are used.
++ *
++ * ECB is done block by block with the synchronous single-block "aes" cipher
++ * instead of an "ecb(aes)" skcipher, which on arm64 resolves to the
++ * ablk_helper/cryptd based "ecb-aes-ce" and costs three transform allocations
++ * (via crypto_spawn_tfm()) per inode.  The output is identical.
+  */
+ static int derive_key_aes(const u8 *master_key,
+ 			  const struct fscrypt_context *ctx,
+ 			  u8 *derived_key, unsigned int derived_keysize)
+ {
+-	int res = 0;
+-	struct skcipher_request *req = NULL;
+-	DECLARE_CRYPTO_WAIT(wait);
+-	struct scatterlist src_sg, dst_sg;
+-	struct crypto_skcipher *tfm = crypto_alloc_skcipher("ecb(aes)", 0, 0);
+-
+-	if (IS_ERR(tfm)) {
+-		res = PTR_ERR(tfm);
+-		tfm = NULL;
+-		goto out;
+-	}
+-	crypto_skcipher_set_flags(tfm, CRYPTO_TFM_REQ_WEAK_KEY);
+-	req = skcipher_request_alloc(tfm, GFP_NOFS);
+-	if (!req) {
+-		res = -ENOMEM;
+-		goto out;
+-	}
+-	skcipher_request_set_callback(req,
+-			CRYPTO_TFM_REQ_MAY_BACKLOG | CRYPTO_TFM_REQ_MAY_SLEEP,
+-			crypto_req_done, &wait);
+-	res = crypto_skcipher_setkey(tfm, ctx->nonce, sizeof(ctx->nonce));
++	struct crypto_cipher *tfm;
++	unsigned int i;
++	int res;
++
++	if (WARN_ON(derived_keysize % AES_BLOCK_SIZE))
++		return -EINVAL;
++
++	tfm = crypto_alloc_cipher("aes", 0, 0);
++	if (IS_ERR(tfm))
++		return PTR_ERR(tfm);
++	crypto_cipher_set_flags(tfm, CRYPTO_TFM_REQ_WEAK_KEY);
++	res = crypto_cipher_setkey(tfm, ctx->nonce, sizeof(ctx->nonce));
+ 	if (res < 0)
+ 		goto out;
+-
+-	sg_init_one(&src_sg, master_key, derived_keysize);
+-	sg_init_one(&dst_sg, derived_key, derived_keysize);
+-	skcipher_request_set_crypt(req, &src_sg, &dst_sg, derived_keysize,
+-				   NULL);
+-	res = crypto_wait_req(crypto_skcipher_encrypt(req), &wait);
++	for (i = 0; i < derived_keysize; i += AES_BLOCK_SIZE)
++		crypto_cipher_encrypt_one(tfm, derived_key + i,
++					  master_key + i);
+ out:
+-	skcipher_request_free(req);
+-	crypto_free_skcipher(tfm);
++	crypto_free_cipher(tfm);
+ 	return res;
+ }
+ 
+diff --git a/fs/ext4/crypto_key.c b/fs/ext4/crypto_key.c
+index d3d6b28c..4a015714 100644
+--- a/fs/ext4/crypto_key.c
++++ b/fs/ext4/crypto_key.c
+@@ -8,6 +8,7 @@
+  * Written by Michael Halcrow, Ildar Muslukhov, and Uday Savagaonkar, 2015.
+  */
+ 
++#include <crypto/aes.h>
+ #include <keys/encrypted-type.h>
+ #include <keys/user-type.h>
+ #include <linux/random.h>
+@@ -18,69 +19,50 @@
+ #include "ext4_ice.h"
+ #include "xattr.h"
+ 
+-static void derive_crypt_complete(struct crypto_async_request *req, int rc)
+-{
+-	struct ext4_completion_result *ecr = req->data;
+-
+-	if (rc == -EINPROGRESS)
+-		return;
+-
+-	ecr->res = rc;
+-	complete(&ecr->completion);
+-}
+-
+ /**
+  * ext4_derive_key_v1() - Derive a key using AES-128-ECB
+  * @deriving_key: Encryption key used for derivation.
+  * @source_key:   Source key to which to apply derivation.
+  * @derived_key:  Derived key.
+  *
++ * AES-128-ECB is AES-128 applied to each 16-byte block on its own, so this
++ * uses the synchronous single-block "aes" cipher (as ext4_derive_key_v2()
++ * already does) rather than an "ecb(aes)" ablkcipher.  On arm64 "ecb(aes)"
++ * resolves to the ablk_helper based "ecb-aes-ce", whose ->cra_init allocates
++ * a cryptd(__driver-ecb-aes-ce) transform and, through crypto_spawn_tfm(), a
++ * third __driver-ecb-aes-ce transform, all of which were allocated and freed
++ * again for every inode whose key is set up (i.e. for every file created in
++ * or looked up from an encrypted directory).  A kernel oops in that path
++ * was seen on the OnePlus 3T during a large tar extraction: from ext4_create(),
++ * cryptd_blkcipher_init_tfm() read tfm->__crt_alg as NULL and
++ * crypto_spawn_alg() faulted on address 0x210.  The derived key is
++ * bit-for-bit identical, so no on-disk format change is involved.
++ *
+  * Return: 0 on success, -errno on failure
+  */
+ static int ext4_derive_key_v1(const char deriving_key[EXT4_AES_128_ECB_KEY_SIZE],
+ 			      const char source_key[EXT4_AES_256_XTS_KEY_SIZE],
+ 			      char derived_key[EXT4_AES_256_XTS_KEY_SIZE])
+ {
+-	int res = 0;
+-	struct ablkcipher_request *req = NULL;
+-	DECLARE_EXT4_COMPLETION_RESULT(ecr);
+-	struct scatterlist src_sg, dst_sg;
+-	struct crypto_ablkcipher *tfm = crypto_alloc_ablkcipher("ecb(aes)", 0,
+-								0);
++	struct crypto_cipher *tfm;
++	unsigned int i;
++	int res;
+ 
+-	if (IS_ERR(tfm)) {
+-		res = PTR_ERR(tfm);
+-		tfm = NULL;
+-		goto out;
+-	}
+-	crypto_ablkcipher_set_flags(tfm, CRYPTO_TFM_REQ_WEAK_KEY);
+-	req = ablkcipher_request_alloc(tfm, GFP_NOFS);
+-	if (!req) {
+-		res = -ENOMEM;
+-		goto out;
+-	}
+-	ablkcipher_request_set_callback(req,
+-			CRYPTO_TFM_REQ_MAY_BACKLOG | CRYPTO_TFM_REQ_MAY_SLEEP,
+-			derive_crypt_complete, &ecr);
+-	res = crypto_ablkcipher_setkey(tfm, deriving_key,
+-				       EXT4_AES_128_ECB_KEY_SIZE);
++	BUILD_BUG_ON(EXT4_AES_256_XTS_KEY_SIZE % AES_BLOCK_SIZE);
++
++	tfm = crypto_alloc_cipher("aes", 0, 0);
++	if (IS_ERR(tfm))
++		return PTR_ERR(tfm);
++	crypto_cipher_set_flags(tfm, CRYPTO_TFM_REQ_WEAK_KEY);
++	res = crypto_cipher_setkey(tfm, deriving_key,
++				   EXT4_AES_128_ECB_KEY_SIZE);
+ 	if (res < 0)
+ 		goto out;
+-	sg_init_one(&src_sg, source_key, EXT4_AES_256_XTS_KEY_SIZE);
+-	sg_init_one(&dst_sg, derived_key, EXT4_AES_256_XTS_KEY_SIZE);
+-	ablkcipher_request_set_crypt(req, &src_sg, &dst_sg,
+-				     EXT4_AES_256_XTS_KEY_SIZE, NULL);
+-	res = crypto_ablkcipher_encrypt(req);
+-	if (res == -EINPROGRESS || res == -EBUSY) {
+-		wait_for_completion(&ecr.completion);
+-		res = ecr.res;
+-	}
+-
++	for (i = 0; i < EXT4_AES_256_XTS_KEY_SIZE; i += AES_BLOCK_SIZE)
++		crypto_cipher_encrypt_one(tfm, (u8 *)derived_key + i,
++					  (const u8 *)source_key + i);
+ out:
+-	if (req)
+-		ablkcipher_request_free(req);
+-	if (tfm)
+-		crypto_free_ablkcipher(tfm);
++	crypto_free_cipher(tfm);
+ 	return res;
+ }
+ 
+-- 
+2.43.0
+

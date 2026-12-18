@@ -1,0 +1,228 @@
+From 9ff2c00545ab5d2d2b23baf992690c34d2ed8a63 Mon Sep 17 00:00:00 2001
+From: op3t-builder <builder@localhost>
+Date: Fri, 18 Dec 2026 21:56:34 +0400
+Subject: [PATCH 02/16] nethunter:
+ v2-2-6-mac80211-refactor-monitor-representation-in-sdata
+
+From kali-nethunter-kernel-builder@e49544f patches/4.04/v2-2-6-mac80211-refactor-monitor-representation-in-sdata.patch
+---
+ net/mac80211/cfg.c         |  8 ++++----
+ net/mac80211/driver-ops.c  |  2 +-
+ net/mac80211/ieee80211_i.h |  6 +++++-
+ net/mac80211/iface.c       | 16 ++++++++--------
+ net/mac80211/rx.c          |  4 ++--
+ net/mac80211/status.c      |  2 +-
+ net/mac80211/tx.c          |  2 +-
+ net/mac80211/util.c        |  2 +-
+ 8 files changed, 23 insertions(+), 19 deletions(-)
+
+diff --git a/net/mac80211/cfg.c b/net/mac80211/cfg.c
+index c5be6bf2..8ac2026d 100644
+--- a/net/mac80211/cfg.c
++++ b/net/mac80211/cfg.c
+@@ -39,7 +39,7 @@ static struct wireless_dev *ieee80211_add_iface(struct wiphy *wiphy,
+ 
+ 	if (type == NL80211_IFTYPE_MONITOR && flags) {
+ 		sdata = IEEE80211_WDEV_TO_SUB_IF(wdev);
+-		sdata->u.mntr_flags = *flags;
++		sdata->u.mntr.flags = *flags;
+ 	}
+ 
+ 	return wdev;
+@@ -87,11 +87,11 @@ static int ieee80211_change_iface(struct wiphy *wiphy,
+ 			 *	cooked_mntrs, monitor and all fif_* counters
+ 			 *	reconfigure hardware
+ 			 */
+-			if ((*flags & mask) != (sdata->u.mntr_flags & mask))
++			if ((*flags & mask) != (sdata->u.mntr.flags & mask))
+ 				return -EBUSY;
+ 
+ 			ieee80211_adjust_monitor_flags(sdata, -1);
+-			sdata->u.mntr_flags = *flags;
++			sdata->u.mntr.flags = *flags;
+ 			ieee80211_adjust_monitor_flags(sdata, 1);
+ 
+ 			ieee80211_configure_filter(local);
+@@ -101,7 +101,7 @@ static int ieee80211_change_iface(struct wiphy *wiphy,
+ 			 * and ieee80211_do_open take care of "everything"
+ 			 * mentioned in the comment above.
+ 			 */
+-			sdata->u.mntr_flags = *flags;
++			sdata->u.mntr.flags = *flags;
+ 		}
+ 	}
+ 
+diff --git a/net/mac80211/driver-ops.c b/net/mac80211/driver-ops.c
+index 5d097ae2..8bb35351 100644
+--- a/net/mac80211/driver-ops.c
++++ b/net/mac80211/driver-ops.c
+@@ -62,7 +62,7 @@ int drv_add_interface(struct ieee80211_local *local,
+ 	if (WARN_ON(sdata->vif.type == NL80211_IFTYPE_AP_VLAN ||
+ 		    (sdata->vif.type == NL80211_IFTYPE_MONITOR &&
+ 		     !ieee80211_hw_check(&local->hw, WANT_MONITOR_VIF) &&
+-		     !(sdata->u.mntr_flags & MONITOR_FLAG_ACTIVE))))
++		     !(sdata->u.mntr.flags & MONITOR_FLAG_ACTIVE))))
+ 		return -EINVAL;
+ 
+ 	trace_drv_add_interface(local, sdata);
+diff --git a/net/mac80211/ieee80211_i.h b/net/mac80211/ieee80211_i.h
+index 3a91f32d..9e63074a 100644
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -802,6 +802,10 @@ struct txq_info {
+ 	struct ieee80211_txq txq;
+ };
+ 
++struct ieee80211_if_mntr {
++	u32 flags;
++};
++
+ struct ieee80211_sub_if_data {
+ 	struct list_head list;
+ 
+@@ -898,7 +902,7 @@ struct ieee80211_sub_if_data {
+ 		struct ieee80211_if_ibss ibss;
+ 		struct ieee80211_if_mesh mesh;
+ 		struct ieee80211_if_ocb ocb;
+-		u32 mntr_flags;
++		struct ieee80211_if_mntr mntr;
+ 	} u;
+ 
+ #ifdef CONFIG_MAC80211_DEBUGFS
+diff --git a/net/mac80211/iface.c b/net/mac80211/iface.c
+index dceaad91..16ce0838 100644
+--- a/net/mac80211/iface.c
++++ b/net/mac80211/iface.c
+@@ -188,7 +188,7 @@ static int ieee80211_verify_mac(struct ieee80211_sub_if_data *sdata, u8 *addr,
+ 			continue;
+ 
+ 		if (iter->vif.type == NL80211_IFTYPE_MONITOR &&
+-		    !(iter->u.mntr_flags & MONITOR_FLAG_ACTIVE))
++		    !(iter->u.mntr.flags & MONITOR_FLAG_ACTIVE))
+ 			continue;
+ 
+ 		m = iter->vif.addr;
+@@ -217,7 +217,7 @@ static int ieee80211_change_mac(struct net_device *dev, void *addr)
+ 		return -EBUSY;
+ 
+ 	if (sdata->vif.type == NL80211_IFTYPE_MONITOR &&
+-	    !(sdata->u.mntr_flags & MONITOR_FLAG_ACTIVE))
++	    !(sdata->u.mntr.flags & MONITOR_FLAG_ACTIVE))
+ 		check_dup = false;
+ 
+ 	ret = ieee80211_verify_mac(sdata, sa->sa_data, check_dup);
+@@ -357,7 +357,7 @@ void ieee80211_adjust_monitor_flags(struct ieee80211_sub_if_data *sdata,
+ 				    const int offset)
+ {
+ 	struct ieee80211_local *local = sdata->local;
+-	u32 flags = sdata->u.mntr_flags;
++	u32 flags = sdata->u.mntr.flags;
+ 
+ #define ADJUST(_f, _s)	do {					\
+ 	if (flags & MONITOR_FLAG_##_f)				\
+@@ -589,12 +589,12 @@ int ieee80211_do_open(struct wireless_dev *wdev, bool coming_up)
+ 		}
+ 		break;
+ 	case NL80211_IFTYPE_MONITOR:
+-		if (sdata->u.mntr_flags & MONITOR_FLAG_COOK_FRAMES) {
++		if (sdata->u.mntr.flags & MONITOR_FLAG_COOK_FRAMES) {
+ 			local->cooked_mntrs++;
+ 			break;
+ 		}
+ 
+-		if (sdata->u.mntr_flags & MONITOR_FLAG_ACTIVE) {
++		if (sdata->u.mntr.flags & MONITOR_FLAG_ACTIVE) {
+ 			res = drv_add_interface(local, sdata);
+ 			if (res)
+ 				goto err_stop;
+@@ -925,7 +925,7 @@ static void ieee80211_do_stop(struct ieee80211_sub_if_data *sdata,
+ 		/* no need to tell driver */
+ 		break;
+ 	case NL80211_IFTYPE_MONITOR:
+-		if (sdata->u.mntr_flags & MONITOR_FLAG_COOK_FRAMES) {
++		if (sdata->u.mntr.flags & MONITOR_FLAG_COOK_FRAMES) {
+ 			local->cooked_mntrs--;
+ 			break;
+ 		}
+@@ -1016,7 +1016,7 @@ static void ieee80211_do_stop(struct ieee80211_sub_if_data *sdata,
+ 		ieee80211_recalc_idle(local);
+ 		mutex_unlock(&local->mtx);
+ 
+-		if (!(sdata->u.mntr_flags & MONITOR_FLAG_ACTIVE))
++		if (!(sdata->u.mntr.flags & MONITOR_FLAG_ACTIVE))
+ 			break;
+ 
+ 		/* fall through */
+@@ -1428,7 +1428,7 @@ static void ieee80211_setup_sdata(struct ieee80211_sub_if_data *sdata,
+ 	case NL80211_IFTYPE_MONITOR:
+ 		sdata->dev->type = ARPHRD_IEEE80211_RADIOTAP;
+ 		sdata->dev->netdev_ops = &ieee80211_monitorif_ops;
+-		sdata->u.mntr_flags = MONITOR_FLAG_CONTROL |
++		sdata->u.mntr.flags = MONITOR_FLAG_CONTROL |
+ 				      MONITOR_FLAG_OTHER_BSS;
+ 		break;
+ 	case NL80211_IFTYPE_WDS:
+diff --git a/net/mac80211/rx.c b/net/mac80211/rx.c
+index 7c05981b..f70f9eef 100644
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -566,7 +566,7 @@ ieee80211_rx_monitor(struct ieee80211_local *local, struct sk_buff *origskb,
+ 		if (sdata->vif.type != NL80211_IFTYPE_MONITOR)
+ 			continue;
+ 
+-		if (sdata->u.mntr_flags & MONITOR_FLAG_COOK_FRAMES)
++		if (sdata->u.mntr.flags & MONITOR_FLAG_COOK_FRAMES)
+ 			continue;
+ 
+ 		if (!ieee80211_sdata_running(sdata))
+@@ -3232,7 +3232,7 @@ static void ieee80211_rx_cooked_monitor(struct ieee80211_rx_data *rx,
+ 			continue;
+ 
+ 		if (sdata->vif.type != NL80211_IFTYPE_MONITOR ||
+-		    !(sdata->u.mntr_flags & MONITOR_FLAG_COOK_FRAMES))
++		    !(sdata->u.mntr.flags & MONITOR_FLAG_COOK_FRAMES))
+ 			continue;
+ 
+ 		if (prev_dev) {
+diff --git a/net/mac80211/status.c b/net/mac80211/status.c
+index 618479e0..8a245cbc 100644
+--- a/net/mac80211/status.c
++++ b/net/mac80211/status.c
+@@ -703,7 +703,7 @@ void ieee80211_tx_monitor(struct ieee80211_local *local, struct sk_buff *skb,
+ 			if (!ieee80211_sdata_running(sdata))
+ 				continue;
+ 
+-			if ((sdata->u.mntr_flags & MONITOR_FLAG_COOK_FRAMES) &&
++			if ((sdata->u.mntr.flags & MONITOR_FLAG_COOK_FRAMES) &&
+ 			    !send_to_cooked)
+ 				continue;
+ 
+diff --git a/net/mac80211/tx.c b/net/mac80211/tx.c
+index 89eb8747..d94cf009 100644
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -1427,7 +1427,7 @@ static bool __ieee80211_tx(struct ieee80211_local *local,
+ 
+ 	switch (sdata->vif.type) {
+ 	case NL80211_IFTYPE_MONITOR:
+-		if (sdata->u.mntr_flags & MONITOR_FLAG_ACTIVE) {
++		if (sdata->u.mntr.flags & MONITOR_FLAG_ACTIVE) {
+ 			vif = &sdata->vif;
+ 			break;
+ 		}
+diff --git a/net/mac80211/util.c b/net/mac80211/util.c
+index 391de2fa..4a7bc0a7 100644
+--- a/net/mac80211/util.c
++++ b/net/mac80211/util.c
+@@ -594,7 +594,7 @@ static void __iterate_interfaces(struct ieee80211_local *local,
+ 	list_for_each_entry_rcu(sdata, &local->interfaces, list) {
+ 		switch (sdata->vif.type) {
+ 		case NL80211_IFTYPE_MONITOR:
+-			if (!(sdata->u.mntr_flags & MONITOR_FLAG_ACTIVE))
++			if (!(sdata->u.mntr.flags & MONITOR_FLAG_ACTIVE))
+ 				continue;
+ 			break;
+ 		case NL80211_IFTYPE_AP_VLAN:
+-- 
+2.43.0
+

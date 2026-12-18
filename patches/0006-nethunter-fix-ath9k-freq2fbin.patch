@@ -1,0 +1,26 @@
+From 93d4b906824eb6ceaca9b55c225c15332ec45009 Mon Sep 17 00:00:00 2001
+From: op3t-builder <builder@localhost>
+Date: Fri, 18 Dec 2026 21:56:36 +0400
+Subject: [PATCH 06/16] nethunter: fix-ath9k-freq2fbin
+
+From kali-nethunter-kernel-builder@e49544f patches/4.04/fix-ath9k-freq2fbin.patch
+---
+ drivers/net/wireless/ath/ath9k/eeprom.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/ath/ath9k/eeprom.h b/drivers/net/wireless/ath/ath9k/eeprom.h
+index 40d4f62d..fa034cfb 100644
+--- a/drivers/net/wireless/ath/ath9k/eeprom.h
++++ b/drivers/net/wireless/ath/ath9k/eeprom.h
+@@ -95,7 +95,7 @@
+ #define AR9285_RDEXT_DEFAULT    0x1F
+ 
+ #define ATH9K_POW_SM(_r, _s)	(((_r) & 0x3f) << (_s))
+-#define FREQ2FBIN(x, y)		((y) ? ((x) - 2300) : (((x) - 4800) / 5))
++#define FREQ2FBIN(x, y)		(u8)((y) ? ((x) - 2300) : (((x) - 4800) / 5))
+ #define FBIN2FREQ(x, y)		((y) ? (2300 + x) : (4800 + 5 * x))
+ #define ath9k_hw_use_flash(_ah)	(!(_ah->ah_flags & AH_USE_EEPROM))
+ 
+-- 
+2.43.0
+

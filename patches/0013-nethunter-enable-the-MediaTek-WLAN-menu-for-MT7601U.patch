@@ -1,0 +1,24 @@
+From a2709cd95b42cb7b7fc5d167cea3d705188e07c3 Mon Sep 17 00:00:00 2001
+From: op3t-builder <builder@localhost>
+Date: Fri, 18 Dec 2026 22:05:09 +0400
+Subject: [PATCH 13/16] nethunter: enable the MediaTek WLAN menu for MT7601U
+
+---
+ arch/arm64/configs/vendor/nethunter/nethunter.config | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/arm64/configs/vendor/nethunter/nethunter.config b/arch/arm64/configs/vendor/nethunter/nethunter.config
+index 12ae9b68..eb74c40a 100755
+--- a/arch/arm64/configs/vendor/nethunter/nethunter.config
++++ b/arch/arm64/configs/vendor/nethunter/nethunter.config
+@@ -40,6 +40,7 @@ CONFIG_RTL8XXXU=m
+ CONFIG_RTL8XXXU_UNTESTED=y
+ CONFIG_88XXAU=m
+ CONFIG_ZD1211RW=m
++CONFIG_WL_MEDIATEK=y
+ CONFIG_MT7601U=m
+ CONFIG_USB_NET_RNDIS_WLAN=m
+ 
+-- 
+2.43.0
+

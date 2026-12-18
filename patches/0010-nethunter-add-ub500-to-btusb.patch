@@ -1,0 +1,27 @@
+From cbe95c904e8939ff78144d3ba305d5ff3f3499c9 Mon Sep 17 00:00:00 2001
+From: op3t-builder <builder@localhost>
+Date: Fri, 18 Dec 2026 21:56:38 +0400
+Subject: [PATCH 10/16] nethunter: add-ub500-to-btusb
+
+From kali-nethunter-kernel-builder@e49544f patches/4.04/add-ub500-to-btusb.patch
+---
+ drivers/bluetooth/btusb.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/bluetooth/btusb.c b/drivers/bluetooth/btusb.c
+index c3eaaa35..b087e5e4 100644
+--- a/drivers/bluetooth/btusb.c
++++ b/drivers/bluetooth/btusb.c
+@@ -350,6 +350,9 @@ static const struct usb_device_id blacklist_table[] = {
+ 	{ USB_DEVICE(0x13d3, 0x3461), .driver_info = BTUSB_REALTEK },
+ 	{ USB_DEVICE(0x13d3, 0x3462), .driver_info = BTUSB_REALTEK },
+ 
++        /* Additional Realtek 8761B Bluetooth devices */
++        { USB_DEVICE(0x2357, 0x0604), .driver_info = BTUSB_REALTEK },
++
+ 	/* Additional Realtek 8822BE Bluetooth devices */
+ 	{ USB_DEVICE(0x0b05, 0x185c), .driver_info = BTUSB_REALTEK },
+ 
+-- 
+2.43.0
+

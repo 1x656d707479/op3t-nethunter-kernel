@@ -1,0 +1,62 @@
+From 188fec75b3444754e534e65952a87bd985272bd3 Mon Sep 17 00:00:00 2001
+From: op3t-builder <builder@localhost>
+Date: Sat, 19 Dec 2026 02:00:28 +0400
+Subject: [PATCH 15/16] nethunter: build the Bluetooth profiles, btusb and vhci
+ in
+
+Nothing on this ROM loads kernel modules on demand (ueventd modalias
+autoload is off), so with =m the Kali chroot saw no RFCOMM/BNEP/HIDP,
+a plugged USB dongle got no driver and /dev/vhci (needed by bluebinder
+to expose the internal QCA6174 through the HIDL BT HAL) did not exist.
+
+- BT_RFCOMM, BT_BNEP (+filters), BT_HIDP, BT_HCIBTUSB (+BCM/RTL), BT_HCIVHCI: y
+- hci_uart stays a module, gains BCSP, ATH3K, 3-wire (H5) and QCA
+  (ROME/QCA6174 over UART, for btattach -P qca experiments)
+---
+ .../configs/vendor/nethunter/nethunter.config | 22 ++++++++++++++-----
+ 1 file changed, 17 insertions(+), 5 deletions(-)
+ mode change 100755 => 100644 arch/arm64/configs/vendor/nethunter/nethunter.config
+
+diff --git a/arch/arm64/configs/vendor/nethunter/nethunter.config b/arch/arm64/configs/vendor/nethunter/nethunter.config
+old mode 100755
+new mode 100644
+index eb74c40a..5f2416b4
+--- a/arch/arm64/configs/vendor/nethunter/nethunter.config
++++ b/arch/arm64/configs/vendor/nethunter/nethunter.config
+@@ -62,16 +62,28 @@ CONFIG_USB_NET_RNDIS_HOST=m
+ 
+ # --- Bluetooth: kernel BR/EDR stack + USB/UART HCI for external dongles.
+ #     Android's own BT stack does not use these. ---
++# nh2: the profiles, btusb and vhci are built in, because nothing loads
++# modules automatically on this ROM (no modalias autoload): BlueZ in the
++# chroot (bluetoothd/rfcomm/bnep/hidp), USB dongles on plug, and
++# /dev/vhci for bluebinder (internal QCA6174 via the HIDL BT HAL).
+ CONFIG_BT_BREDR=y
+ CONFIG_BT_LE=y
+-CONFIG_BT_RFCOMM=m
++CONFIG_BT_RFCOMM=y
+ CONFIG_BT_RFCOMM_TTY=y
+-CONFIG_BT_BNEP=m
+-CONFIG_BT_HIDP=m
+-CONFIG_BT_HCIBTUSB=m
++CONFIG_BT_BNEP=y
++CONFIG_BT_BNEP_MC_FILTER=y
++CONFIG_BT_BNEP_PROTO_FILTER=y
++CONFIG_BT_HIDP=y
++CONFIG_BT_HCIBTUSB=y
++CONFIG_BT_HCIBTUSB_BCM=y
++CONFIG_BT_HCIBTUSB_RTL=y
+ CONFIG_BT_HCIUART=m
+ CONFIG_BT_HCIUART_H4=y
+-CONFIG_BT_HCIVHCI=m
++CONFIG_BT_HCIUART_BCSP=y
++CONFIG_BT_HCIUART_ATH3K=y
++CONFIG_BT_HCIUART_3WIRE=y
++CONFIG_BT_HCIUART_QCA=y
++CONFIG_BT_HCIVHCI=y
+ 
+ # --- CAN (NetHunter CAN arsenal) ---
+ CONFIG_CAN=m
+-- 
+2.43.0
+
